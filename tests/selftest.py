@@ -85,6 +85,7 @@ def main():
     seethrough_and_shared_texels()
     machinery_kit()
     vehicle_checks()
+    wingroot_checks()
     print("ALL OK", tmp)
 
 
@@ -241,6 +242,30 @@ def vehicle_checks():
     r = texshare.check(w, 24, 200)
     assert r["texels"] > 0 and set(r["by_part"]) == {"$wheels"}, texshare.summary(r)
     print("vehicle json / clash / texshare ok", {"links": len(pl), "inside": c["inside"], "shared": r["texels"]})
+
+def wingroot_checks():
+    """an oval fuselage on a low wing: the air under the tucked-in flank runs the whole root chord; the fillet
+    closes it, keeps the fuselage closed, and the line-preserving OBJ fix gives the same shape"""
+    from meshkit import wingroot
+    m = mk.Model("wr")
+    rings = [mk.ring_superellipse(0, 1.5, z, 0.5, 0.6, n=12) for z in (-3.0, -1.6, -0.4, 0.4, 1.6, 2.6)]
+    m.add("fuselage", mk.loft(rings, tag="body"))
+    m.add("wing", mk.box(0, 1.15, 0.0, 6.0, 0.12, 2.0, tag="wing"))
+    r = wingroot.report(m)
+    assert r["corner"]["through"] and not r["belly_slots"], r["corner"]["open_fraction"]
+    tmp = tempfile.mkdtemp(); p0 = os.path.join(tmp, "wr.obj"); p1 = os.path.join(tmp, "wr_fix.obj")
+    mk.save(m, p0)
+    n = wingroot.fillet(m)
+    r2 = wingroot.report(m)
+    assert n > 0 and not r2["corner"]["through"], r2["corner"]
+    assert check.report(m, contacts=False)["issue_count"] == 0, check.report(m, contacts=False)["issues"][:3]
+    f = wingroot.fix_obj_file(p0, p1)
+    assert f["moved"] > 0 and f["before"]["through"] and not f["after"]["through"], f
+    m3 = mk.load(p1)
+    assert check.report(m3, contacts=False)["issue_count"] == 0
+    assert not wingroot.report(m3)["corner"]["through"]
+    print("wingroot ok", {"moved": n, "open_before": r["corner"]["open_fraction"], "open_after": r2["corner"]["open_fraction"]})
+
 
 if __name__ == "__main__":
     main()

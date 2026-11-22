@@ -18,6 +18,7 @@ ww2gen（vehicleaddonww2の生成スクリプト）で使ってきた汎用部�
 | 現代兵器用キット（0.3.0） | 直線の台形翼（公表値から翼弦を算出）、ノズルを内包する双発機の後部胴体、コックピットのくぼみ、引き込み脚の自動収納と脚収納部の膨らみ、戦車の車体側面形（傾斜角から）・足回り・履帯経路・張り出し付き砲塔・搭載モジュール、現代艦の傾斜壁の上部構造と艤装、墨入れなどテクスチャの書き込み、めり込み・公表寸法・標識位置の検査。手引きは `meshkit/AI_GUIDE.md` の6章、例は `examples/modern/` |
 | 透けの検査と開口の修正（0.5.0） | 64視点から、面の裏側（＝背景）が見える画素を部品と位置ごとに数える `seethrough`（CLI・MCP・`run --seethrough`）。開口（不透明度0の穴）とテクセルを共有して誤って開く／開かない面を、`texture_model` が自動で専用の領域に移す（`fix_shared`、既定で有効）。機体の下に吊るされた部品を探す `hanging_shells`（側面を下面色で塗るため）。手引きは `meshkit/AI_GUIDE.md` の8章 |
 | 建設機械用キット（0.6.0） | 重ならない履帯の配置（誘導輪・起動輪・転輪・上部転輪・経路）と履帯一式、油圧シリンダー（段数・てこ・取付位置の探索・どの姿勢でも外れない関節）、斜めに張り出すアウトリガー、左右に開く振れ止め、関節の姿勢計算と、姿勢の総当たりでの浮き・めり込み・シリンダーのずれの検査 `machinery`。手引きは `meshkit/AI_GUIDE.md` の9章、例は `examples/machinery/crawler_rig.py` |
+| 主翼付け根の隙間（0.8.0） | 低翼・中翼機の主翼と胴体のつなぎ目の検査 `wingroot.report`（胴体下面が主翼の上に浮いている箇所、付け根の角が前縁から後縁まで抜けている箇所）、付け根のフィレット `wingroot.fillet`、既存OBJを行単位で直す `wingroot.fix_obj_file`。CLI `wingroot`（`--fix`）、MCP の `wingroot` ツール。手引きは `meshkit/AI_GUIDE.md` の12章 |
 | 車両JSONと塗り分けの検査（0.7.0） | tudursvehiclemod の車両JSONの履帯（`crawler_tracks`）をmodと同じ配置で並べたプレビュー・検査（`render/seethrough/clash --json`）、履帯が車体などの閉じたシェルの中を通る箇所の検出 `clash`、離れた場所にある見える面どうしが同じテクセルを使っている箇所の検出 `texshare`（重なった転輪、転輪と車体側面など）、部品の表示状態を変えて並べる `render --states`、`--parts/--skip` のワイルドカード指定。手引きは `meshkit/AI_GUIDE.md` の11章 |
 | ロボット用キット（0.4.0、0.4.1で追加） | 4つのデザイン言語の断面（丸い五角形、管と格子桁、稜線のある六角形、鋳造の超楕円）、斜材付きの桁と支柱で浮かせた別体の装甲板（0.4.1）、装甲板・スカート、関節の回転（変形の姿勢づくり）、充填率・正面幅/側面奥行き・脚の寸法の数値化。手引きは `meshkit/AI_GUIDE.md` の7章、例は `examples/mech/concept_legs.py` |
 | 窓口 | コマンドライン（`python -m meshkit ...`）と、MCPサーバー（`python -m meshkit.mcp_server`） |
@@ -153,6 +154,7 @@ meshkit/
     seethrough.py  透けの検査（面の裏側が見える画素。0.5.0）
     texshare.py    離れた見える面どうしのテクセル共有の検査（0.7.0）
     vehicle.py     車両JSON（履帯の配置）、clash、表示状態の指定（0.7.0）
+    wingroot.py    主翼付け根の隙間の検査とフィレット（0.8.0）
     attach.py      接触判定（浮き部品）
     texture.py     投影アトラスと texture_model()
     render.py      ソフトウェア描画
@@ -179,6 +181,10 @@ meshkit/
 
 ## 更新履歴
 
+- 0.8.0（2026-11-22）：vehicleaddonww2 の低翼機の修正（主翼と胴体のつなぎ目に見えていた細い空の線）で使った検査と直し方を追加しました。既存の関数の出力は変えていません（動作確認キット 134項目完全一致）。
+  - 追加したモジュール：`wingroot`（`report`、`belly_slots_arrays`、`corner_arrays`、`fillet`、`fillet_moves_arrays`、`fix_obj_file`、`root_chord`、`surface_y`）
+  - CLI：`wingroot`（`--fix OUT.obj`）、MCP：`wingroot` ツール
+  - `tests/selftest.py` に検査を追加。`AI_GUIDE.md` に12章「主翼付け根の隙間」と、作業の流れの手順7を追加
 - 0.7.0（2026-10-27）：vehicleaddonww2 の戦車の修正（転輪の塗装の誤り、車体側面の不要な箱、Panther の履帯と車体の重なり）で使った検査を追加しました。既存の関数の出力は変えていません。
   - 追加したモジュール：`vehicle`（`load_json`、`select`、`track_placements`、`bake_tracks`、`clash`、`parse_states`）、`texshare`（`check`、`summary`、`sheet`）
   - CLI：`clash`、`texshare` を追加。`render` に `--json`・`--states`、`seethrough` に `--json` を追加。`--parts`・`--skip` はワイルドカード（`$wheel_*`）を受け付けます

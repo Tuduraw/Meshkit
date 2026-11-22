@@ -80,6 +80,18 @@ TOOLS = [
          "res": {"type": "integer", "description": "pixels per view side, default 360"},
          "skip": {"type": "string", "description": "parts to leave out (comma list), e.g. tracks drawn by the engine"}},
          "required": ["file"]}},
+    {"name": "wingroot",
+     "description": "Wing-root junction check of a low/mid-wing aircraft OBJ/GLB: belly slots (the fuselage underside "
+                    "above the wing across the whole width) and the corner channel under a tucked-in flank running the "
+                    "whole root chord (sky seen along the root from behind or ahead). With fix=OUT.obj (OBJ input only) "
+                    "writes a copy with the wing-root fillet applied - only the moved v lines change.",
+     "inputSchema": {"type": "object", "properties": {
+         "file": {"type": "string"}, "axes": {"type": "string"},
+         "fuselage": {"type": "string", "description": "fuselage part names, comma list (default fuselage,hull)"},
+         "wing": {"type": "string", "description": "wing part names, comma list (default wing)"},
+         "fix": {"type": "string", "description": "output OBJ path for the filleted copy"},
+         "margin": {"type": "number", "description": "how far below the wing top the flank is taken (m), default 0.03"}},
+         "required": ["file"]}},
     {"name": "list_files", "description": "List files in the workspace (or a sub folder).",
      "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}}},
 ]
@@ -190,6 +202,14 @@ def call(name, a):
         if os.path.exists(out):
             content.append(_img(out))
         return content, False
+    if name == "wingroot":
+        args = ["wingroot", _p(a["file"]), "--axes", a.get("axes", "native"),
+                "--fuselage", a.get("fuselage", "fuselage,hull"), "--wing", a.get("wing", "wing"),
+                "--margin", str(a.get("margin", 0.03))]
+        if a.get("fix"):
+            args += ["--fix", _p(a["fix"])]
+        code, so, se = _cli(args)
+        return [_text(so if code == 0 and so.strip() else se[-8000:] or so)], code != 0
     if name == "convert":
         args = ["convert", _p(a["src"]), _p(a["dst"])]
         if a.get("texture"):

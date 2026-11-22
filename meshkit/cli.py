@@ -28,6 +28,11 @@
         conflicting texels in magenta
   clash FILE --json VEHICLE.json [--a '$track_*'] [--b hull] [--samples 2]
         where parts (default: the crawler tracks placed as in game) run inside closed shells of others (JSON)
+  wingroot FILE [--fuselage fuselage,hull] [--wing wing] [--fix OUT.obj] [--margin 0.03]
+        wing-root junction of a low/mid-wing aircraft: belly slots (fuselage underside above the wing across the
+        whole width) and the corner channel under a tucked-in flank that runs the whole root chord (sky seen along
+        the root from behind or ahead) - JSON. --fix: write a copy of an OBJ with the wing-root fillet applied
+        (only the moved v lines change; faces bent by the move are split into triangles)
 """
 import argparse
 import json
@@ -189,6 +194,10 @@ def main(argv=None):
     k = sub.add_parser("clash"); k.add_argument("file"); k.add_argument("--json", required=True); k.add_argument("--axes", default="native")
     k.add_argument("--a"); k.add_argument("--b"); k.add_argument("--samples", type=int, default=2)
 
+    w = sub.add_parser("wingroot"); w.add_argument("file"); w.add_argument("--axes", default="native")
+    w.add_argument("--fuselage", default="fuselage,hull"); w.add_argument("--wing", default="wing")
+    w.add_argument("--fix"); w.add_argument("--margin", type=float, default=0.03)
+
     ns = ap.parse_args(argv)
     from . import check, view, io_obj, io_gltf
 
@@ -288,6 +297,16 @@ def main(argv=None):
         a = vehicle.select(m.order, ns.a) if ns.a else [t["part"] for t in js.get("crawler_tracks", []) if t["part"] in m.parts]
         b = vehicle.select(m.order, ns.b) if ns.b else [p for p in m.order if p not in a and not p.startswith("$")]
         print(_json(vehicle.clash(m, a, b, ns.samples)))
+    elif ns.cmd == "wingroot":
+        from . import wingroot
+        fus = tuple(_views(ns.fuselage)); wng = tuple(_views(ns.wing))
+        if ns.fix:
+            if not ns.file.lower().endswith(".obj"):
+                sys.exit("--fix needs an OBJ file")
+            print(_json(wingroot.fix_obj_file(ns.file, ns.fix, fus, wng, ns.margin)))
+        else:
+            m = _load(ns.file, axes=ns.axes)
+            print(_json(wingroot.report(m, fus, wng)))
     elif ns.cmd == "silhouette":
         from . import silhouette
         m = _load(ns.file, axes=ns.axes)
