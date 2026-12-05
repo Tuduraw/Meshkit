@@ -92,6 +92,16 @@ TOOLS = [
          "fix": {"type": "string", "description": "output OBJ path for the filleted copy"},
          "margin": {"type": "number", "description": "how far below the wing top the flank is taken (m), default 0.03"}},
          "required": ["file"]}},
+    {"name": "audit",
+     "description": "Checks of a finished tudursvehiclemod vehicle (OBJ + texture + vehicle JSON): the view from every "
+                    "seat, nav lights seen from outside / near guns / on their own side, glass panes painted with a body "
+                    "texel, opaque layers behind glazing, a windscreen folded or framed at the centreline, firing "
+                    "positions behind the muzzle, part names missing from the OBJ. Guide chapter 13.",
+     "inputSchema": {"type": "object", "properties": {
+         "file": {"type": "string"}, "texture": {"type": "string"}, "json": {"type": "string"},
+         "only": {"type": "string", "description": "comma list of seats,nav,glass_uv,shells,centre_frames,muzzles,parts"},
+         "text": {"type": "boolean", "description": "only the lines that need a look"}},
+         "required": ["file", "json"]}},
     {"name": "list_files", "description": "List files in the workspace (or a sub folder).",
      "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}}},
 ]
@@ -210,6 +220,16 @@ def call(name, a):
             args += ["--fix", _p(a["fix"])]
         code, so, se = _cli(args)
         return [_text(so if code == 0 and so.strip() else se[-8000:] or so)], code != 0
+    if name == "audit":
+        args = ["audit", _p(a["file"]), "--json", _p(a["json"])]
+        if a.get("texture"):
+            args += ["--texture", _p(a["texture"])]
+        if a.get("only"):
+            args += ["--only", a["only"]]
+        if a.get("text"):
+            args += ["--text"]
+        code, so, se = _cli(args)
+        return [_text(so if code == 0 else se[-8000:] or so)], code != 0
     if name == "convert":
         args = ["convert", _p(a["src"]), _p(a["dst"])]
         if a.get("texture"):

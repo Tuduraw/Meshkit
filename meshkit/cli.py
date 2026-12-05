@@ -33,6 +33,17 @@
         whole width) and the corner channel under a tucked-in flank that runs the whole root chord (sky seen along
         the root from behind or ahead) - JSON. --fix: write a copy of an OBJ with the wing-root fillet applied
         (only the moved v lines change; faces bent by the move are split into triangles)
+  audit FILE.obj --texture PNG --json VEHICLE.json [--only seats,nav,glass_uv,shells,centre_frames,muzzles,parts]
+        [-o OUT.json] [--text]
+        checks of a FINISHED tudursvehiclemod vehicle (0.9.0): the view from every seat (blocked share, headroom,
+        camera vs seat offset), nav lights seen from outside / near guns / on their own side, glass panes painted with
+        a body texel, opaque layers behind glazing, a windscreen folded or framed at the centreline, firing positions
+        behind the muzzle, part names missing from the OBJ (JSON; --text: only what needs a look)
+  split FILE.obj --group G --part NAME --box x,y,z,lox,loy,loz,hix,hiy,hiz [--no-caps] [--part-uv u,v] [--cap-uv u,v]
+        [-o OUT.obj]
+        cut the faces of group G inside the box out as group NAME without changing the shape (T-junctions repaired,
+        both sides capped from the cut's boundary loops unless --no-caps; --part-uv points the moved faces at one texel,
+        e.g. a lamp colour). For hinge lines and other regions use meshkit.split from Python.
 """
 import argparse
 import json
@@ -198,6 +209,13 @@ def main(argv=None):
     w.add_argument("--fuselage", default="fuselage,hull"); w.add_argument("--wing", default="wing")
     w.add_argument("--fix"); w.add_argument("--margin", type=float, default=0.03)
 
+    u = sub.add_parser("audit"); u.add_argument("file"); u.add_argument("--texture"); u.add_argument("--json", required=True)
+    u.add_argument("--only"); u.add_argument("-o", "--out"); u.add_argument("--text", action="store_true")
+
+    q = sub.add_parser("split"); q.add_argument("file"); q.add_argument("--group", required=True)
+    q.add_argument("--part", required=True); q.add_argument("--box", required=True); q.add_argument("-o", "--out")
+    q.add_argument("--no-caps", action="store_true"); q.add_argument("--part-uv"); q.add_argument("--cap-uv")
+
     ns = ap.parse_args(argv)
     from . import check, view, io_obj, io_gltf
 
@@ -307,6 +325,21 @@ def main(argv=None):
         else:
             m = _load(ns.file, axes=ns.axes)
             print(_json(wingroot.report(m, fus, wng)))
+    elif ns.cmd == "audit":
+        from . import addon
+        v = addon.load(ns.file, ns.texture, ns.json)
+        rep = addon.audit(v, _views(ns.only) if ns.only else None)
+        if ns.out:
+            with open(ns.out, "w", encoding="utf-8") as f:
+                f.write(_json(rep))
+        print("\n".join(addon.summary(rep)) if ns.text else _json(rep))
+    elif ns.cmd == "split":
+        from . import split
+        b = [float(x) for x in ns.box.split(",")]
+        uv = lambda s_: tuple(float(x) for x in s_.split(",")) if s_ else None
+        cap = uv(ns.cap_uv) or (0.0, 0.0)
+        print(_json(split.split_obj(ns.file, ns.out, ns.group, ns.part, split.box(b[0:3], b[3:6], b[6:9]), cap,
+                                    caps=not ns.no_caps, part_uv=uv(ns.part_uv))))
     elif ns.cmd == "silhouette":
         from . import silhouette
         m = _load(ns.file, axes=ns.axes)

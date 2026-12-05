@@ -50,15 +50,32 @@ def render(tris, tex, W=640, H=420, eye=(10, 6, 10), target=(0, 1, 0), fov=35.0,
     while up > 1 and max(th, tw) * up > 2048:
         up //= 2
     fl = 0.5 * H / math.tan(math.radians(fov) / 2)
-    for ti, item in enumerate(tris):
-        if len(item) == 3:
-            P, UV, flat = item
-        else:
-            (P, UV), flat = item, None
+    NEAR = 0.05
+    def _clip(items):
+        # triangles crossing the near plane are clipped (not dropped), so close-up interior views are complete
+        for ti, item in enumerate(items):
+            if len(item) == 3: P, UV, flat = item
+            else: (P, UV), flat = item, None
+            P = np.asarray(P, float)
+            zc = (P - eye) @ f
+            if ortho is not None or (zc >= NEAR).all(): yield ti, P, UV, flat; continue
+            if (zc < NEAR).all(): continue
+            U3 = np.zeros((3, 2)) if UV is None else np.asarray(UV, float)
+            poly = []
+            for a in range(3):
+                b = (a + 1) % 3
+                if zc[a] >= NEAR: poly.append((P[a], U3[a]))
+                if (zc[a] >= NEAR) != (zc[b] >= NEAR):
+                    t = (NEAR - zc[a]) / (zc[b] - zc[a]); poly.append((P[a] + t * (P[b] - P[a]), U3[a] + t * (U3[b] - U3[a])))
+            for k in range(1, len(poly) - 1):
+                Q = np.array([poly[0][0], poly[k][0], poly[k + 1][0]]); W2 = np.array([poly[0][1], poly[k][1], poly[k + 1][1]])
+                Q[:, :] = Q + f * 1e-6 * 0
+                yield ti, Q, (None if UV is None else W2), flat
+    for ti, P, UV, flat in _clip(tris):
         rel = P - eye
         xc = rel @ r; yc = rel @ u; zc = rel @ f
         if ortho is None:
-            if np.any(zc < 0.05):
+            if np.any(zc < NEAR - 1e-9):
                 continue
             sx = W / 2 + fl * xc / zc; sy = H / 2 - fl * yc / zc
             invw = 1.0 / zc

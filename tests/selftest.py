@@ -86,6 +86,7 @@ def main():
     machinery_kit()
     vehicle_checks()
     wingroot_checks()
+    addon_checks()
     print("ALL OK", tmp)
 
 
@@ -265,6 +266,64 @@ def wingroot_checks():
     assert check.report(m3, contacts=False)["issue_count"] == 0
     assert not wingroot.report(m3)["corner"]["through"]
     print("wingroot ok", {"moved": n, "open_before": r["corner"]["open_fraction"], "open_after": r2["corner"]["open_fraction"]})
+
+
+def addon_checks():
+    """a finished vehicle (OBJ + JSON): a wall right in front of the pilot's eye is reported as 'blocked' and goes
+    away when the wall is split off and hidden; split_obj caps the cut so both pieces stay closed"""
+    from meshkit import addon, split
+    tmp = tempfile.mkdtemp()
+    def quad(L, a, b, c, d):
+        L.append((a, b, c, d))
+    V, Fs = [], {"body": [], "wall": []}
+    def add(g, pts):
+        i = len(V); V.extend(pts); Fs[g].append([i + 1, i + 2, i + 3, i + 4])
+    # floor under the seat (faces up) and a wall 0.5 m ahead of the eye facing back towards it (-z)
+    add("body", [(-1, 0, -2), (-1, 0, 2), (1, 0, 2), (1, 0, -2)])
+    add("wall", [(-2, -1, 2.0), (-2, 3, 2.0), (2, 3, 2.0), (2, -1, 2.0)])
+    def write(path, groups):
+        with open(path, "w") as f:
+            for v in V:
+                f.write("v %g %g %g\n" % v)
+            f.write("vt 0.5 0.5\n")
+            for g in groups:
+                f.write("g %s\n" % g)
+                for q in Fs[g]:
+                    f.write("f " + " ".join("%d/1" % k for k in q) + "\n")
+    js = os.path.join(tmp, "v.json")
+    import json as _json
+    _json.dump({"entity_type": "aircraft", "seats": [{"name": "pilot", "offset_x": 0, "offset_y": 0.33, "offset_z": 1.5,
+               "camera_positions": [{"x": 0, "y": 1.5, "z": 1.5}]}]}, open(js, "w"))
+    a = os.path.join(tmp, "a.obj"); b = os.path.join(tmp, "b.obj")
+    write(a, ["body", "wall"]); write(b, ["body"])
+    ra = addon.audit(addon.load(a, None, js))
+    rb = addon.audit(addon.load(b, None, js))
+    assert "blocked" in ra["seats"][0]["flags"], ra["seats"]
+    assert "blocked" not in rb["seats"][0]["flags"], rb["seats"]
+    assert isinstance(addon.summary(ra), list)
+    # muzzles: a fixed gun whose firing position sits 0.5 m behind the barrel tip is reported; at the tip it is not;
+    # a gun running beside a skin that narrows ahead of it is not (the ray does not meet it)
+    gm = mk.Model("gun")
+    gm.add("fuselage", mk.box(0, 1.0, 0, 0.6, 0.6, 4.0, tag="body"))
+    gm.add("barrel", mk.box(0.5, 1.0, 2.0, 0.04, 0.04, 1.0, tag="gun"))     # z 1.5 .. 2.5
+    gp = os.path.join(tmp, "gun.obj"); mk.save(gm, gp)
+    for z, want in ((2.0, True), (2.52, False)):
+        gj = os.path.join(tmp, "gun.json")
+        _json.dump({"entity_type": "aircraft", "seats": [], "weapons": [{"weapon_name": "m2_fixed",
+                    "offsets": [{"x": 0.5, "y": 1.0, "z": z}]}]}, open(gj, "w"))
+        got = any("behind_muzzle" in m["flags"] for m in addon.muzzles(addon.load(gp, None, gj)))
+        assert got == want, (z, addon.muzzles(addon.load(gp, None, gj)))
+    _json.dump({"entity_type": "aircraft", "seats": [], "weapons": [{"weapon_name": "m2_fixed",
+                "offsets": [{"x": 0.34, "y": 1.0, "z": 1.0}]}]}, open(gj, "w"))
+    assert not addon.muzzles(addon.load(gp, None, gj))       # 4 cm beside the fuselage side, parallel to it
+    # split a closed box: the half x > 0 becomes its own part, both halves closed by caps
+    m = mk.Model("sp"); m.add("wing", mk.box(0, 0, 0, 2.0, 0.2, 1.0, tag="wing"))
+    p0 = os.path.join(tmp, "box.obj"); p1 = os.path.join(tmp, "box_split.obj"); mk.save(m, p0)
+    st = split.split_obj(p0, p1, "wing", "aileron", split.box((0, 0, 0), (0.0, -1, -1), (2, 1, 1)), cap_uv=(0.5, 0.5))
+    m2 = mk.load(p1)
+    assert "aileron" in list(m2.parts) and check.report(m2, contacts=False)["issue_count"] == 0, \
+        (st, check.report(m2, contacts=False)["issues"][:3])
+    print("addon ok", {"blocked": [ra["seats"][0]["blocked"], rb["seats"][0]["blocked"]], "split": st})
 
 
 if __name__ == "__main__":
