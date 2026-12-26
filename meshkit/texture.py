@@ -724,7 +724,7 @@ def tag_color(tag):
 
 
 def texture_model(model, size=(512, 512), colors=None, flat=None, paint=None, glass_tags=(), split_sides=False,
-                  cell=8, margin=0.06, dilate=8, fix_shared=True):
+                  cell=8, margin=0.06, dilate=8, fix_shared=True, solo=None):
     """Projection-atlas texture in one call. Sets model.uvs and model.texture and returns the Atlas.
 
     colors: {tag: rgb} base colour of projected (painted) surfaces; tags not listed get tag_color(tag).
@@ -736,6 +736,10 @@ def texture_model(model, size=(512, 512), colors=None, flat=None, paint=None, gl
     fix_shared: when paint cuts openings (atlas.cut_alpha to alpha 0), faces that share texels with another surface
             and so come out opened where they should be closed (or closed where they should be open) get texels
             of their own and the atlas is built again (Atlas.hijacked; at most 3 times). atlas.solo lists them.
+    solo:   {(part, shell, face): chart name} faces charted apart from the start (0.10.0). Use it for a surface that
+            gets a picture of its own while other faces lie behind it in the same projection: the front of a radial
+            cowl with the engine painted on it (disc_faces(model, front_caps(model))), a badge, an instrument face.
+            Without it the faces behind share its texels and show its picture (the A5M4 headrest, 2026-12).
     """
     tags = []
     for p in model.order:
@@ -765,7 +769,7 @@ def texture_model(model, size=(512, 512), colors=None, flat=None, paint=None, gl
         atlas.dilate(dilate)
         return atlas
 
-    atlas = build({})
+    atlas = build(dict(solo or {}))
     if fix_shared:
         for _ in range(3):
             hj = atlas.hijacked()
@@ -872,4 +876,71 @@ def hanging_shells(model, core_parts=("fuselage", "hull", "wing", "tail", "$wing
             under = _vertical_hits(TT, pts, True) & ~_vertical_hits(TT, pts, False)
             if (w * under).sum() >= share * w.sum() or (body_min is not None and P[:, 1].max() <= body_min + 0.02):
                 out.add((pname, si))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# faces with a picture of their own: radial cowl fronts (0.10.0)
+# ---------------------------------------------------------------------------
+def front_caps(model, rmin=0.22, rmax=1.2, axes=None, parts=None, cos_min=0.95, min_fan=8):
+    """Forward-facing end caps of lofted shells - one polygon (meshkit's loft) or a fan of faces round a centre
+    vertex (ww2gen, Blender) - the fronts of radial cowls and nacelles. Returns discs [(cx, cy, z, r)].
+    axes: [(x, y, z)] propeller hubs; only caps on one of these axes, just behind the hub, are kept. Default: the
+    pivots of parts whose name starts with '$prop'. axes=() keeps every cap."""
+    out = []
+    for pname in model.order:
+        if (parts and pname not in parts) or (parts is None and pname.startswith("$")):
+            continue
+        for sh in model.parts[pname].shells:
+            V = sh.V()
+            fans = {}
+            for f in sh.faces:
+                P = V[list(f)]
+                n = np.zeros(3)
+                for i in range(1, len(P) - 1):
+                    n = n + np.cross(P[i] - P[0], P[i + 1] - P[0])
+                ln = np.linalg.norm(n)
+                if ln < 1e-12 or n[2] / ln < cos_min:
+                    continue
+                if len(f) >= min_fan:           # a cap written as one polygon (loft's add_cap)
+                    c = P.mean(0)
+                    r = float(np.linalg.norm(P[:, :2] - c[:2], axis=1).max())
+                    if rmin <= r <= rmax and np.ptp(P[:, 2]) < 0.05 * r + 0.02:
+                        out.append((float(c[0]), float(c[1]), float(c[2]), r))
+                    continue
+                for v in f:
+                    fans.setdefault(v, []).append(f)
+            for v, fs in fans.items():
+                if len(fs) < min_fan:
+                    continue
+                others = sorted({u for f in fs for u in f if u != v})
+                c = V[v]; P = V[others]
+                r = float(np.linalg.norm(P[:, :2] - c[:2], axis=1).max())
+                if rmin <= r <= rmax and np.ptp(P[:, 2]) < 0.05 * r + 0.02 and abs(float(P[:, 2].mean() - c[2])) < 0.03:
+                    out.append((float(c[0]), float(c[1]), float(c[2]), r))
+    if axes is None:
+        axes = [np.asarray(p, float) for k, p in model.pivots.items() if k.startswith("$prop")]
+    if not len(axes):
+        return out
+    return [f for f in out if any(math.hypot(f[0] - p[0], f[1] - p[1]) < 0.35 and -0.2 < p[2] - f[2] < 1.5
+                                  for p in axes)]
+
+
+def disc_faces(model, discs, name="disc", cos_min=0.85):
+    """{(part, shell, face): chart} for the forward-facing faces that lie on one of the discs (cx, cy, z, r) - pass
+    it as texture_model(solo=...) so nothing further back shares their texels."""
+    out = {}
+    for pname in model.order:
+        for si, sh in enumerate(model.parts[pname].shells):
+            V = sh.V()
+            for fi, f in enumerate(sh.faces):
+                P = V[list(f)]
+                n = face_normal(P)
+                if n[2] < cos_min:
+                    continue
+                c = P.mean(0)
+                for di, (dx, dy, dz, dr) in enumerate(discs):
+                    if abs(c[2] - dz) < 0.08 + 0.02 * dr and math.hypot(c[0] - dx, c[1] - dy) < dr * 1.02:
+                        out[(pname, si, fi)] = f"{name}{di}"
+                        break
     return out

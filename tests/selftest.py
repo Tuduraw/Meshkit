@@ -87,6 +87,7 @@ def main():
     vehicle_checks()
     wingroot_checks()
     addon_checks()
+    shape_checks_010()
     print("ALL OK", tmp)
 
 
@@ -324,6 +325,80 @@ def addon_checks():
     assert "aileron" in list(m2.parts) and check.report(m2, contacts=False)["issue_count"] == 0, \
         (st, check.report(m2, contacts=False)["issues"][:3])
     print("addon ok", {"blocked": [ra["seats"][0]["blocked"], rb["seats"][0]["blocked"]], "split": st})
+
+
+def shape_checks_010():
+    """0.10.0: creases on lofted skins (a ring whose side points slid round is found, aligned rings are not),
+    interior plates through the skin (found, and tucked in by tidy_interior), a turret off the hull roof, glass
+    narrower than the cut under it, a cowl front with its own texels and the engine painted on it, and same-shell
+    texel sharing between a cap and a step behind it"""
+    import json as _json
+    from meshkit import shapecheck, addon, texshare, detail
+    from meshkit.texture import texture_model, front_caps, disc_faces
+    tmp = tempfile.mkdtemp()
+
+    def rings(slide):
+        out = []
+        for i, z in enumerate(np.linspace(-3, 3, 9)):
+            a = np.linspace(0, 2 * np.pi, 16, endpoint=False)
+            if slide and i == 4:
+                a = a + np.where(np.abs(np.sin(a)) < 0.6, 0.35, 0.0)        # side points slid up on one ring
+            out.append(np.c_[0.5 * np.cos(a), 1.0 + 0.6 * np.sin(a), np.full(16, z)])
+        return out
+    good = mk.Model("g"); good.add("body", mk.loft(rings(False), tag="skin"))
+    bad = mk.Model("b"); bad.add("body", mk.loft(rings(True), tag="skin"))
+    assert shapecheck.creases(good) == [] and shapecheck.ring_twist(rings(False)) == []
+    cb = shapecheck.creases(bad)
+    assert cb and abs(cb[0]["z"][0]) < 1.0 and shapecheck.ring_twist(rings(True)), cb
+    # round trip through OBJ keeps the ring order, so the check works on finished files too
+    pb = os.path.join(tmp, "bad.obj"); mk.save(bad, pb)
+    assert shapecheck.creases(mk.load(pb)), "creases lost after OBJ round trip"
+
+    # interior plate: a floor wider than the fuselage at its rear
+    fm = mk.Model("f")
+    fm.add("body", mk.loft([mk.ring_superellipse(0, 1.0, z, hw, 0.5, n=12) for z, hw in
+                            ((2, 0.5), (0, 0.5), (-2, 0.3), (-4, 0.15))], tag="skin"))
+    fm.add("body", mk.box(0, 0.75, -1.5, 0.7, 0.02, 2.0, tag="floor"))
+    ie = shapecheck.interior_exposed(fm)
+    assert ie and ie[0]["poke"] > 0.05, ie
+    log = []
+    shapecheck.tidy_interior(fm, log=log)
+    assert log and shapecheck.interior_exposed(fm) == [], (log, shapecheck.interior_exposed(fm))
+
+    # a turret half off the hull roof (overhang) and one fully on it (ok)
+    for dx, want in ((0.0, "ok"), (1.0, "overhang")):
+        tm = mk.Model("t")
+        tm.add("hull", mk.box(0, 0.6, 0, 2.0, 1.2, 4.0, tag="hull"))
+        tm.add("$turret", mk.box(dx, 1.5, 0, 1.4, 0.6, 1.6, tag="turret"))
+        tp = os.path.join(tmp, "t.obj"); mk.save(tm, tp)
+        tj = os.path.join(tmp, "t.json")
+        _json.dump({"entity_type": "tudursvehiclemod:car", "seats": [],
+                    "weapon_parts": [{"part": "$turret", "pivot_x": dx, "pivot_y": 1.2, "pivot_z": 0, "yaw_follow": True}]},
+                   open(tj, "w"))
+        ts = addon.turret_support(addon.load(tp, None, tj))
+        assert ts and ts[0]["kind"] == want, (dx, ts)
+
+    # a radial cowl: front cap found on the propeller axis; its faces get their own texels and the engine paint
+    cm = mk.Model("c")
+    cm.add("body", mk.loft([mk.ring_superellipse(0, 1.5, z, 0.6, 0.6, n=16) for z in (1.5, 0.5, -3.0)], tag="skin"))
+    cm.add("body", mk.box(0, 2.2, -0.5, 0.3, 0.3, 0.3, tag="skin"))      # a headrest behind the cowl, front view overlap
+    cm.add("$propeller", mk.cylinder((0, 1.5, 1.55), (0, 1.5, 1.8), 0.15, n=8, tag="prop"))
+    cm.pivots["$propeller"] = (0, 1.5, 1.7)
+    discs = front_caps(cm)
+    assert len(discs) == 1 and abs(discs[0][2] - 1.5) < 1e-6, discs
+    solo = disc_faces(cm, discs)
+    assert solo
+    paint = lambda a, m: detail.radial_engine(a, discs, cylinders=9, rows=1, tags=["skin"])
+    texture_model(cm, (256, 256), colors={"skin": (90, 110, 70)}, flat={"prop": (40, 40, 40)}, paint=paint)
+    r0 = texshare.check(cm, n_views=12, res=200, same_shell_gap=0.25)
+    texture_model(cm, (256, 256), colors={"skin": (90, 110, 70)}, flat={"prop": (40, 40, 40)}, paint=paint, solo=solo)
+    r1 = texshare.check(cm, n_views=12, res=200, same_shell_gap=0.25)
+    # without its own texels the cowl front lends its engine picture to the headrest front behind it
+    assert r1["texels"] < r0["texels"], (texshare.summary(r0), texshare.summary(r1))
+    assert not any(p["other_hi"][2] > 1.4 for p in r1["pairs"]), texshare.summary(r1)
+    dark = (np.abs(cm.texture[..., :3].astype(int) - (24, 24, 26)).sum(-1) < 6).sum()
+    assert dark > 50, dark                                   # the engine interior was painted
+    print("shape checks 0.10.0 ok", {"crease": cb[0]["fold"], "poke": ie[0]["poke"], "log": log[0][2]})
 
 
 if __name__ == "__main__":

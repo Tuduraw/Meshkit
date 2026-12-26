@@ -257,3 +257,37 @@ def side_number(atlas, text, tags, z_center, y0, h, color=(236, 236, 232), shado
         return f
     atlas.paint3d(make(1), tags=tags, kinds=("side",))
     atlas.paint3d(make(-1), tags=tags, kinds=("side",))
+
+
+def radial_engine(atlas, discs, cylinders=14, rows=2, tags=None, lip=0.07, dark=(24, 24, 26), head=(96, 96, 98),
+                  head2=(62, 62, 64), case=(78, 78, 80), nose=(110, 110, 112)):
+    """Paint the front of radial cowls (discs from texture.front_caps) as the open cowl with the engine behind it:
+    dark interior, `cylinders` heads in `rows` rows (the rear row between the front ones), cooling fins, crankcase
+    and nose; the outer `lip` (share of r) keeps the cowl colour. Give the cap faces texels of their own first
+    (texture_model(solo=texture.disc_faces(...))), or faces behind them in the front view take the picture too.
+    Cylinders by engine: Sakae/Twin Wasp 14 (2 rows), Kinsei 14, Homare/Double Wasp 18 (2), Hikari/Cyclone 9 (1)."""
+    front = max(1, cylinders // max(rows, 1))
+
+    def fn(X, Y, Z, cur):
+        out = cur.copy()
+        hit = np.zeros(len(X), bool)
+        for cx, cy, zc, r in discs:
+            dx = X - cx; dy = Y - cy
+            rho = np.hypot(dx, dy) / r
+            sel = (np.abs(Z - zc) < 0.05 + 0.02 * r) & (rho < 1.0 - lip)
+            if not sel.any():
+                continue
+            th = np.arctan2(dy, dx)
+            out[sel] = dark
+            if rows >= 2:
+                ph = (th / (2 * np.pi) * front + 0.5) % 1.0
+                out[sel & (rho > 0.42) & (rho < 0.80) & (np.abs(ph - 0.5) < 0.22)] = head2
+            ph = (th / (2 * np.pi) * front) % 1.0
+            hd = sel & (rho > 0.36) & (rho < 0.86) & (np.abs(ph - 0.5) < 0.27)
+            out[hd] = head
+            out[hd & (((rho * r) / 0.035) % 1.0 < 0.35)] = head2
+            out[sel & (rho < 0.36)] = case
+            out[sel & (rho < 0.16)] = nose
+            hit |= sel
+        return out, hit
+    atlas.paint3d(fn, tags=tags, kinds=("front",))
