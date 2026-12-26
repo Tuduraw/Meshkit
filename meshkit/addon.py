@@ -13,6 +13,10 @@ alpha >= 128 drawn, back faces culled (the mod's vehicle layer culls), the eye a
     addon.centre_frames(v)         # windscreen fronts folded at the centreline / framed at the centreline
     addon.muzzles(v)      # firing positions behind the muzzle (inside the barrel) or far from any surface
     addon.parts(v)        # part names the JSON uses that the OBJ lacks
+    addon.glass_sills(v)  # glass that does not sit on the skin: the cockpit cut reaches past it (0.10.0)
+    addon.turret_support(v)   # turret base with no hull under it (0.10.0)
+    addon.creases(v)      # diagonal creases on lofted skins (shapecheck, 0.10.0)
+    addon.interior(v)     # interior plates poking out through the skin (shapecheck, 0.10.0)
 
 Command line: python -m meshkit audit FILE.obj --texture FILE.png --json FILE.json [--only seats,nav,...] [-o OUT.json]
 The guide's chapter 13 says what each finding means and how it was fixed in the pack."""
@@ -55,6 +59,7 @@ class Vehicle:
                     ts.append(int(p[1]) - 1 if len(p) > 1 and p[1] else -1)
                 F.append({"group": g, "v": vs, "vt": ts if all(t >= 0 for t in ts) else []})
         self.V = np.array(V, float); self.VT = np.array(VT, float) if VT else np.zeros((0, 2)); self.F = F
+        self.tex_path = texture if texture and os.path.exists(texture) else None
         if texture and os.path.exists(texture):
             from PIL import Image
             self.tex = np.asarray(Image.open(texture).convert("RGBA"))
@@ -615,15 +620,213 @@ def parts(v):
     return miss
 
 
+# ------------------------------------------------------------------------------------------------ 0.10.0 checks
+def glass_sills(v, bin_z=0.05, out=0.015, down=0.012, look=0.25, min_stations=2, hull_share=0.05):
+    """Does the glass sit on the skin? (2026-12: the F2A-3's canopy was narrower than the cockpit cut in the
+    fuselage, leaving slots and steps either side of it.) The lowest glass point of each 5 cm station and side is
+    taken as the sill. A sill is open when the points just outside and just below it (`out` outward, `down` down)
+    and the point just inside and below it are all outside every hull solid (shells of at least `hull_share` of the
+    largest volume: a window set in the side wall has the wall inside it) and a ray straight
+    down from just outside it travels more than `look` before meeting anything: the cut reaches past the glass.
+    A run of open sills is reported when it has `min_stations` stations or more (a single station is usually a
+    frame band painted opaque, not a slot). Candidates for a look: the windscreen of an open cockpit and a dome
+    over a gun position stand over their opening on purpose.
+    Returns [{'z': [z0, z1], 'side', 'stations', 'sill_y', 'drop'}]; empty is the target. Openings left on purpose
+    (an open cockpit, a gun position) have no glass over them and are not looked at."""
+    from . import io_obj, shapecheck
+    m = io_obj.read_obj(v.path)
+    sh = []
+    for pn in m.order:
+        if pn.startswith("$"):
+            continue
+        for s_ in m.parts[pn].shells:
+            T = shapecheck._tris(s_)
+            if len(T):
+                vol = abs(float(np.einsum("ij,ij->i", T[:, 0], np.cross(T[:, 1], T[:, 2])).sum()) / 6)
+                sh.append((T, vol))
+    if not sh:
+        return []
+    vmax = max(x[1] for x in sh)
+    hulls = [T for T, vol in sh if vol >= hull_share * vmax]
+    gl = [i for i in range(len(v.F)) if v.face_alpha_class(i) == "glass"]
+    if not gl:
+        return []
+    G = np.array([p for i in gl for p in v.V[v.F[i]["v"]]])
+    res = []
+    for sgn in (1, -1):
+        Q = G[G[:, 0] * sgn > 0.02]
+        if not len(Q):
+            continue
+        zb = np.floor(Q[:, 2] / bin_z).astype(int)
+        bad = []
+        for b in sorted(set(zb.tolist())):
+            q = Q[zb == b]
+            s_ = q[np.argmin(q[:, 1])]
+            p1 = s_ + np.array([sgn * out, -down, 0.0])
+            p2 = s_ + np.array([0.0, -2 * down, 0.0])
+            p3 = s_ + np.array([-sgn * out, -2 * down, 0.0])        # just inside and below the sill
+            ins = False
+            for T in hulls:
+                if shapecheck.inside(np.array([p1, p2, p3]), T).any():
+                    ins = True                  # on the skin, or a window set in the side wall
+                    break
+            if ins:
+                continue
+            o = s_ + np.array([sgn * (out + 0.005), 0.003, 0.0])
+            t, _ = v.trace(o, np.array([[0.0, -1.0, 0.0]]), limit=3.0, any_face=True)
+            if look < t[0] < np.inf:            # nothing at all below: the glass ends the airframe (a tail cone)
+                bad.append((b, float(s_[1]), float(t[0])))
+        run = []
+        for item in bad + [None]:
+            if item is not None and (not run or item[0] == run[-1][0] + 1):
+                run.append(item); continue
+            if run and len(run) >= min_stations:
+                res.append({"z": [round(run[0][0] * bin_z, 2), round((run[-1][0] + 1) * bin_z, 2)],
+                            "side": "+x" if sgn > 0 else "-x", "stations": len(run),
+                            "sill_y": round(min(r[1] for r in run), 3),
+                            "drop": round(max(r[2] for r in run if np.isfinite(r[2])) if any(np.isfinite(r[2]) for r in run) else -1, 3)})
+            run = [item] if item is not None else []
+    return res
+
+
+def turret_support(v, gap=0.06, inset=0.95, per_edge=6, above=0.03, min_width=0.5, ships=False):
+    """Is there fixed structure right under each turret? (2026-12-19: the M3's turret stood half off the hull
+    roof.) For each weapon part that turns (yaw_follow) with no parent, the part's largest shell (the turret body,
+    not a barrel or a mantlet hanging lower) is cut by the plane `above` m over its lowest point; the cut's convex outline in plan, pulled in to
+    `inset`, is sampled and traced straight down. A sample is unsupported when no fixed face (alpha >= 128, either
+    side) lies within `gap` below that plane less `above`. Parts narrower than `min_width` (sponson and pintle guns) are
+    left out. Returns [{'part', 'base_y', 'samples', 'unsupported', 'kind', 'centre_drop', 'where': [[x, z, drop]]}].
+    kind: 'ok'; 'overhang' (part of the outline over nothing: look - a turret off the roof is a fault, a bustle over
+    the engine deck may be real); 'pedestal' (the whole outline stands clear of the deck but the centre rests on a
+    pedestal or ring: usual for ships' gun houses and open mounts, check the gap against photos); 'floating' (not
+    even the centre rests on anything). Open-topped turrets (wall plates on a floor) and ships' gun houses are checked the same way."""
+    from . import io_obj, shapecheck
+    et = str(v.j.get("entity_type", ""))
+    if not ships and (et.endswith("ship") or et.endswith("submarine")):
+        return []
+    m = io_obj.read_obj(v.path)
+    parents = set()
+    for e in v.j.get("weapon_parts", []) or []:
+        for c in e.get("child_parts", []) or []:
+            parents.add(c)
+    moving = v.moving_groups()
+    out = []
+    for e in v.j.get("weapon_parts", []) or []:
+        if not isinstance(e, dict) or not e.get("yaw_follow") or e.get("part") in parents:
+            continue
+        part = e["part"]
+        if part not in m.parts:
+            continue
+        best = None
+        for k_, sh_ in enumerate(m.parts[part].shells):
+            T_ = shapecheck._tris(sh_)
+            if not len(T_):
+                continue
+            vol = abs(float(np.einsum("ij,ij->i", T_[:, 0], np.cross(T_[:, 1], T_[:, 2])).sum()) / 6)
+            if best is None or vol > best[0]:
+                best = (vol, T_, k_)
+        if best is None:
+            continue
+        T = best[1]                         # the turret body: the part's largest shell (not a barrel or a mantlet)
+        own = [shapecheck._tris(sh_) for k_, sh_ in enumerate(m.parts[part].shells) if k_ != best[2]]
+        # the body itself must not stop the rays: they start inside it
+        py = float(T[:, :, 1].min())
+        yc = py + above
+        pts = []
+        for tri in T:
+            d = tri[:, 1] - yc
+            for i in range(3):
+                a_, b_ = tri[i], tri[(i + 1) % 3]
+                da, db = d[i], d[(i + 1) % 3]
+                if (da <= 0 < db) or (db <= 0 < da):
+                    k = da / (da - db)
+                    q = a_ + (b_ - a_) * k
+                    pts.append((q[0], q[2]))
+        if len(pts) < 3:
+            continue
+        hull = _hull2d(np.array(pts))
+        if len(hull) < 3 or min(np.ptp(hull, 0)) < min_width:
+            continue
+        c = hull.mean(0)
+        samp = []
+        for i in range(len(hull)):
+            a_, b_ = hull[i], hull[(i + 1) % len(hull)]
+            for t in np.linspace(0, 1, per_edge, endpoint=False):
+                samp.append(c + (a_ + (b_ - a_) * t - c) * inset)
+        # support: fixed faces (either side) and the part's own other shells (a pedestal, a ring) - not the body
+        fixed = v.T[~np.isin(v.tg, list(moving))]
+        S = np.concatenate([fixed] + [o for o in own if len(o)]) if own else fixed
+        # start the rays inside the body, well above its base: a gun house sunk into the deck (usual on ships) has
+        # the deck surface above its own lowest point
+        lift = min(0.5, 0.4 * float(np.ptp(T[:, :, 1])))
+        lift = max(lift, above)
+        Q = np.array([(x, py + lift, z) for x, z in samp] + [(c[0], py + lift, c[1])], float)
+        t_, _ = _cast(S, Q, np.tile([0.0, -1.0, 0.0], (len(Q), 1)))
+        drops = list(t_ - lift)
+        centre = drops.pop()
+        bad = []
+        for (x, z), drop in zip(samp, drops):
+            if drop > gap:
+                bad.append([round(float(x), 2), round(float(z), 2), None if not np.isfinite(drop) else round(float(drop), 3)])
+        share = len(bad) / max(len(samp), 1)
+        kind = ("ok" if not bad else "floating" if centre > gap else
+                "pedestal" if share >= 0.95 else "overhang")
+        out.append({"part": part, "base_y": round(py, 3), "samples": len(samp), "unsupported": len(bad),
+                    "kind": kind, "centre_drop": None if not np.isfinite(centre) else round(float(centre), 3),
+                    "where": bad[:8]})
+    return out
+
+
+def _hull2d(P):
+    P = np.unique(np.round(P, 5), axis=0)
+    if len(P) < 3:
+        return P
+    P = P[np.lexsort((P[:, 1], P[:, 0]))]
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    lo, up = [], []
+    for p in P:
+        while len(lo) >= 2 and cross(lo[-2], lo[-1], p) <= 0:
+            lo.pop()
+        lo.append(p)
+    for p in P[::-1]:
+        while len(up) >= 2 and cross(up[-2], up[-1], p) <= 0:
+            up.pop()
+        up.append(p)
+    return np.array(lo[:-1] + up[:-1])
+
+
+def creases(v, **kw):
+    """shapecheck.creases on the vehicle's OBJ (with its texture): diagonal creases on lofted skins"""
+    from . import io_obj, shapecheck
+    m = io_obj.read_obj(v.path, texture=getattr(v, "tex_path", None))
+    return shapecheck.creases(m, **kw)
+
+
+def interior(v, **kw):
+    """shapecheck.interior_exposed on the vehicle's OBJ: thin plates inside the hull whose corners stand outside.
+    Candidates for a look - fairings and strakes rooted in the hull are reported too."""
+    from . import io_obj, shapecheck
+    m = io_obj.read_obj(v.path, texture=getattr(v, "tex_path", None))
+    return shapecheck.interior_exposed(m, **kw)
+
+
 CHECKS = {"seats": seats, "nav": nav_lights, "glass_uv": glass_uv, "shells": shells_behind_glass,
-          "centre_frames": centre_frames, "muzzles": muzzles, "parts": parts}
+          "centre_frames": centre_frames, "muzzles": muzzles, "parts": parts,
+          "sills": glass_sills, "turrets": turret_support, "creases": creases, "interior": interior}
+
+
+OPTIONAL = ("creases", "interior")      # slower on ships, and candidates for a look: run when asked for in `only`
 
 
 def audit(v, only=None):
-    """run the checks (all, or the names in `only`) - a JSON-able dict"""
+    """run the checks (all but OPTIONAL, or the names in `only`) - a JSON-able dict"""
     out = {}
     for k, fn in CHECKS.items():
         if only and k not in only:
+            continue
+        if not only and k in OPTIONAL:
             continue
         out[k] = fn(v)
     return out
@@ -655,4 +858,14 @@ def summary(rep):
         L.append(f"muzzle {m['weapon']} {m['offset']}: {', '.join(m['flags'])} (behind {m['behind']} in {m['group']}, nearest {m['nearest']})")
     for k, p in rep.get("parts", []):
         L.append(f"missing part {p} ({k})")
+    for g in rep.get("sills", []):
+        L.append(f"glass sill open {g['side']} z {g['z']} ({g['stations']} stations, sill y {g['sill_y']}, drop {g['drop']} m)")
+    for t in rep.get("turrets", []):
+        if t["kind"] in ("overhang", "floating"):
+            L.append(f"turret {t['part']} {t['kind']}: {t['unsupported']}/{t['samples']} base samples with nothing under them, e.g. {t['where'][:3]}")
+    for c in rep.get("creases", []):
+        if c["area"] >= 0.15 or c["fold"] >= 25:
+            L.append(f"crease {c['part']}#{c['shell']} {c['side']} z {c['z']}: fold {c['fold']} deg, {c['quads']} quads, {c['area']} m2")
+    for c in rep.get("interior", []):
+        L.append(f"plate pokes out {c['part']}#{c['shell']} at {c['worst']} by {c['poke']} m (look: interior plate, or a fairing rooted in the hull?)")
     return L

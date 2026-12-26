@@ -3,7 +3,7 @@
 Build closed low-poly meshes from code, check them, texture them, preview them in software and
 read/write OBJ and glTF. Needs only numpy and Pillow (opencv optional for silhouettes).
 """
-__version__ = "0.9.0"
+__version__ = "0.10.0"
 
 from .geom import (Model, Part, Shell, V, rot_x, rot_y, rot_z, rot_axis, loft, box, prism, cylinder, lathe,  # noqa: F401
                    ellipsoid, extrude_xz, extrude_zy, extrude_xy, ring_superellipse, ring_on_axis, wing, fin,
@@ -20,6 +20,8 @@ from . import seethrough  # noqa: F401,E402
 from . import machinery  # noqa: F401,E402
 # v0.8: wing-root junction checks and the fillet fix - lessons of the vehicleaddonww2 low-wing aircraft
 from . import wingroot  # noqa: F401,E402
+# v0.10: shape checks from the WW2 pack's last review (creases on lofted skins, interior plates through the skin)
+from . import shapecheck  # noqa: F401,E402
 
 
 def load(path, **kw):

@@ -33,7 +33,11 @@
         whole width) and the corner channel under a tucked-in flank that runs the whole root chord (sky seen along
         the root from behind or ahead) - JSON. --fix: write a copy of an OBJ with the wing-root fillet applied
         (only the moved v lines change; faces bent by the move are split into triangles)
-  audit FILE.obj --texture PNG --json VEHICLE.json [--only seats,nav,glass_uv,shells,centre_frames,muzzles,parts]
+  shapecheck FILE [--texture PNG] [--fold 12] [--only creases,interior] [-o OUT.json]
+        shape faults the shell checks pass (0.10.0): diagonal creases on lofted skins whose rings do not line up,
+        interior plates (floors, panels) poking out through the skin - JSON
+  audit FILE.obj --texture PNG --json VEHICLE.json [--only seats,nav,glass_uv,shells,centre_frames,muzzles,parts,
+        sills,turrets,creases,interior]
         [-o OUT.json] [--text]
         checks of a FINISHED tudursvehiclemod vehicle (0.9.0): the view from every seat (blocked share, headroom,
         camera vs seat offset), nav lights seen from outside / near guns / on their own side, glass panes painted with
@@ -201,6 +205,11 @@ def main(argv=None):
     x.add_argument("--parts"); x.add_argument("--skip"); x.add_argument("--json"); x.add_argument("--tol", type=float, default=0.03)
     x.add_argument("--views", type=int, default=24); x.add_argument("--res", type=int, default=300)
     x.add_argument("--no-mirror", action="store_true"); x.add_argument("-o", "--out")
+    x.add_argument("--same-shell", type=float, default=None,
+                   help="also report one shell's faces that map a texel to points this far apart (m), e.g. 0.25")
+
+    h = sub.add_parser("shapecheck"); h.add_argument("file"); h.add_argument("--texture"); h.add_argument("--axes", default="native")
+    h.add_argument("--fold", type=float, default=12.0); h.add_argument("--only"); h.add_argument("-o", "--out")
 
     k = sub.add_parser("clash"); k.add_argument("file"); k.add_argument("--json", required=True); k.add_argument("--axes", default="native")
     k.add_argument("--a"); k.add_argument("--b"); k.add_argument("--samples", type=int, default=2)
@@ -301,12 +310,26 @@ def main(argv=None):
             only = keep
         else:
             only = None
-        rep = texshare.check(m, ns.views, ns.res, skip=skip, tol=ns.tol, mirror_ok=not ns.no_mirror, only=only)
+        rep = texshare.check(m, ns.views, ns.res, skip=skip, tol=ns.tol, mirror_ok=not ns.no_mirror, only=only,
+                             same_shell_gap=ns.same_shell)
         out = texshare.summary(rep)
         if ns.out:
             texshare.sheet(m, rep).save(ns.out)
             out["image"] = ns.out
         print(_json(out))
+    elif ns.cmd == "shapecheck":
+        from . import shapecheck
+        m = _load(ns.file, ns.texture, ns.axes)
+        only = _views(ns.only) if ns.only else ["creases", "interior"]
+        rep = {}
+        if "creases" in only:
+            rep["creases"] = shapecheck.creases(m, fold=ns.fold)
+        if "interior" in only:
+            rep["interior"] = shapecheck.interior_exposed(m)
+        if ns.out:
+            with open(ns.out, "w", encoding="utf-8") as f:
+                f.write(_json(rep))
+        print(_json(rep))
     elif ns.cmd == "clash":
         from . import vehicle
         m0 = _load(ns.file, axes=ns.axes)

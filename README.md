@@ -22,6 +22,7 @@ ww2gen（vehicleaddonww2の生成スクリプト）で使ってきた汎用部�
 | 主翼付け根の隙間（0.8.0） | 低翼・中翼機の主翼と胴体のつなぎ目の検査 `wingroot.report`（胴体下面が主翼の上に浮いている箇所、付け根の角が前縁から後縁まで抜けている箇所）、付け根のフィレット `wingroot.fillet`、既存OBJを行単位で直す `wingroot.fix_obj_file`。CLI `wingroot`（`--fix`）、MCP の `wingroot` ツール。手引きは `meshkit/AI_GUIDE.md` の12章 |
 | 車両JSONと塗り分けの検査（0.7.0） | tudursvehiclemod の車両JSONの履帯（`crawler_tracks`）をmodと同じ配置で並べたプレビュー・検査（`render/seethrough/clash --json`）、履帯が車体などの閉じたシェルの中を通る箇所の検出 `clash`、離れた場所にある見える面どうしが同じテクセルを使っている箇所の検出 `texshare`（重なった転輪、転輪と車体側面など）、部品の表示状態を変えて並べる `render --states`、`--parts/--skip` のワイルドカード指定。手引きは `meshkit/AI_GUIDE.md` の11章 |
 | ロボット用キット（0.4.0、0.4.1で追加） | 4つのデザイン言語の断面（丸い五角形、管と格子桁、稜線のある六角形、鋳造の超楕円）、斜材付きの桁と支柱で浮かせた別体の装甲板（0.4.1）、装甲板・スカート、関節の回転（変形の姿勢づくり）、充填率・正面幅/側面奥行き・脚の寸法の数値化。手引きは `meshkit/AI_GUIDE.md` の7章、例は `examples/mech/concept_legs.py` |
+| 形の検査とカウル正面の絵（0.10.0） | ロフトの断面のずれでできる斜めの折れ目 `shapecheck.creases`（作る前の確認は `ring_twist`）、胴体の外へ出た内装の板 `interior_exposed` と作るときの直し `tidy_interior`、ガラスの下端と胴体の開口のずれ `addon.glass_sills`、砲塔の下の車体 `addon.turret_support`、同じシェル内のテクセル共有 `texshare --same-shell`、空冷機のカウル正面を専用の領域に移す `texture_model(solo=...)`・`front_caps`・`disc_faces` とエンジンを描く `detail.radial_engine`。CLI `shapecheck`、`audit --only sills,turrets,creases,interior`。手引きは `meshkit/AI_GUIDE.md` の14章、点検表は `PACK_CHECKLIST.md` |
 | 窓口 | コマンドライン（`python -m meshkit ...`）と、MCPサーバー（`python -m meshkit.mcp_server`） |
 
 表示モード：`texture`（テクスチャ）、`parts`（パーツごとに色分け）、`solid`（灰色の粘土）、`tags`（面のタグごとに色分け）、`orientation`（裏面を赤で表示。穴や裏返りが見える）、`xray`（透けて見える）。
@@ -80,6 +81,8 @@ python -m meshkit seethrough model.obj --texture model.png -o seethrough.png
 python -m meshkit render tank.obj --texture tank.png --json tank.json --states "all;-$track_*,$wheel_*"
 python -m meshkit clash tank.obj --json tank.json
 python -m meshkit texshare tank.obj --texture tank.png --parts "$wheel_*" -o texshare.png
+python -m meshkit shapecheck f2a3.obj --texture f2a3.png
+python -m meshkit audit m3lee.obj --texture m3lee.png --json m3lee.json --only sills,turrets,creases,interior --text
 ```
 
 `seethrough` は、面の裏側が見える画素（`open`）とガラス越しに見える画素（`glass`）の数、その部品と位置をJSONで出し、`-o` で最も悪い視点の画像（裏面＝マゼンタ、ガラス越し＝シアン）を書き出します。目標は `open` が0〜3画素です。
@@ -156,7 +159,8 @@ meshkit/
     texshare.py    離れた見える面どうしのテクセル共有の検査（0.7.0）
     vehicle.py     車両JSON（履帯の配置）、clash、表示状態の指定（0.7.0）
     wingroot.py    主翼付け根の隙間の検査とフィレット（0.8.0）
-    addon.py       完成した車両（OBJ＋テクスチャ＋JSON）の検査 audit（0.9.0）
+    addon.py       完成した車両（OBJ＋テクスチャ＋JSON）の検査 audit（0.9.0、0.10.0 で sills・turrets を追加）
+    shapecheck.py  斜めの折れ目・内装のはみ出しの検査と内装の直し（0.10.0）
     objedit.py     既存OBJの行を保った編集（0.9.0）
     split.py       範囲での部品の切り出しと切り口の蓋（0.9.0）
     attach.py      接触判定（浮き部品）
@@ -185,6 +189,13 @@ meshkit/
 
 ## 更新履歴
 
+- 0.10.0（2026-12-26）：vehicleaddonww2ext（日本・米国・その他の3パック）の持ち主のレビューで見つかった不良を、検査と作り方に入れました。既存の関数の出力は変えていません（動作確認キット 134項目完全一致）。
+  - 追加したモジュール：`shapecheck`（`rings_of`、`quad_fold`、`ring_twist`、`creases`、`interior_exposed`、`tidy_interior`、`inside`）
+  - `addon`：`glass_sills`、`turret_support`、`creases`・`interior`（shapecheck を完成品に使う）。audit の `--only` に `sills`・`turrets`・`creases`・`interior`
+  - `texshare.check(same_shell_gap=)`、CLI `--same-shell`：同じシェルの同じ向きの面のテクセル共有（カウル正面と後ろの背当て）
+  - `texture`：`texture_model(solo=)`、`front_caps`、`disc_faces`。`detail.radial_engine`
+  - CLI：`shapecheck`。`tests/selftest.py` に検査を追加。`AI_GUIDE.md` に14章、点検表 `PACK_CHECKLIST.md` を追加
+  - 修正前（2026-12-20）と修正後（2026-12-26）のパックで、検査が不良を見つけ、直した後は出ないことを確かめました（F2A-3 の折れ目 1.88→0.12 m²、B-24J・B-26B の床、M3 リーの砲塔、九六艦戦のカウル正面の絵）
 - 0.9.0（2026-12-04）：vehicleaddonww2 の航空機の修正（33〜38回目：航法灯、座席の視界、ガラス奥のシェル、正面の枠、ガラスのUV、銃口位置、操縦翼面の切り出し）で見つかった不良を、完成した車両データのまま検出できるようにしました。既存の関数の出力は変えていません（動作確認キット 134項目完全一致）。
   - 追加したモジュール：`addon`（`Vehicle`、`audit`、`summary`、検査 `seats`・`eye_search`・`shells_behind_glass`・`glass_uv`・`centre_frames`・`nav_lights`・`muzzles`・`parts`）、`objedit`（`Obj`）、`split`（`split_obj`、`box`、`hinge_region` など）
   - CLI：`audit`（`--json`・`--texture`・`--only`・`--text`）、`split`（`--box`・`--no-caps`・`--part-uv`・`--cap-uv`）、MCP：`audit` ツール

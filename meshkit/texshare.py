@@ -27,6 +27,14 @@ from . import seethrough
 from . import render as R
 
 
+def _nrm(P):
+    n = np.zeros(3)
+    for i in range(1, len(P) - 1):
+        n = n + np.cross(P[i] - P[0], P[i + 1] - P[0])
+    ln = np.linalg.norm(n)
+    return n / ln if ln > 1e-12 else n
+
+
 def _faces(model, skip=()):
     uvs = model.uvs
     out = []        # (part, shell, face, P (k,3), UV (k,2))
@@ -88,8 +96,13 @@ def _seen_points(points, face, bufs):
     return out
 
 
-def check(model, n_views=24, res=300, skip=(), tol=0.03, mirror_ok=True, min_pixels=4, max_pairs=40, only=None):
-    """only: part names - report only conflicts that involve at least one of them (all parts still occlude)."""
+def check(model, n_views=24, res=300, skip=(), tol=0.03, mirror_ok=True, min_pixels=4, max_pairs=40, only=None,
+          same_shell_gap=None):
+    """only: part names - report only conflicts that involve at least one of them (all parts still occlude).
+    same_shell_gap: also report two faces of the SAME shell that map one texel to points further apart than this
+    (metres). A loft's end cap and a step further back on the same loft (a radial cowl front and the headrest front
+    behind it, 2026-12) overlap in the front projection; only faces turned the same way count. None (default)
+    skips same-shell pairs as before."""
     tex = model.texture
     th, tw = (tex.shape[0], tex.shape[1]) if tex is not None else (1024, 1024)
     faces = _faces(model, skip)
@@ -135,6 +148,12 @@ def check(model, n_views=24, res=300, skip=(), tol=0.03, mirror_ok=True, min_pix
                 d = np.minimum(d, np.linalg.norm(op - mp * np.array([-1, 1, 1], np.float32), axis=1))
             same_shell = np.array([faces[j][0] == pname and faces[j][1] == si for j in ok_])
             hit = (d > tol) & ~same_shell
+            if same_shell_gap is not None:
+                # one shell, same facing (a cap and a step behind it, both facing forward); front and back faces
+                # sharing one projection face opposite ways and are an economy, not a fault
+                nk = _nrm(P)
+                same_dir = np.array([float(_nrm(faces[j][3]) @ nk) > 0.5 for j in ok_])
+                hit |= same_shell & same_dir & (d > same_shell_gap)
             if only is not None and pname not in only:
                 hit &= np.array([faces[j][0] in only for j in ok_])
             if hit.any():
